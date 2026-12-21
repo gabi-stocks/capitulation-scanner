@@ -35,7 +35,8 @@ def get_detailed_info(ticker):
             else:
                 ins_val = text[:15]
         return news_html, ins_val
-    except:
+    except Exception as e:
+        print(f"{ticker}: insider/news fetch failed ({e})")
         return "אין חדשות", "אין מידע"
 
 
@@ -108,6 +109,7 @@ def run_scanner():
     print("Starting Capitulation Recovery Scan...")
     tickers = get_tickers()
     results = []
+    failures = 0          # מניות שמשיכת הנתונים שלהן נכשלה (חסימה/שגיאה) - לא "סתם לא עמדו בתנאים"
     print(f"Scanning {len(tickers)} stocks...")
 
     for i, ticker in enumerate(tickers):
@@ -116,7 +118,10 @@ def run_scanner():
                 print(f"Progress: {i}/{len(tickers)}")
 
             df = yf.download(ticker, period="1y", interval="1d", progress=False, timeout=10)
-            if df.empty or len(df) < 151:
+            if df is None or df.empty:
+                failures += 1     # אין נתונים בכלל = כשל משיכה (בדרך כלל חסימה של Yahoo)
+                continue
+            if len(df) < 151:
                 continue
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
@@ -161,6 +166,7 @@ def run_scanner():
                 rvol_str = f"<b style='color:#27ae60;'>{rvol:.2f} 🔥</b>"
 
             results.append({
+                "_rvol": rvol,    # ערך מספרי למיון בלבד - יוסר לפני ההצגה
                 "טיקר": f"<b>{ticker}</b>",
                 "מחיר": f"{price:.2f}$",
                 "צניחה (6 חודשים)": f"{perf_6m:.1f}%",
@@ -170,12 +176,24 @@ def run_scanner():
                 "אינסיידרים": insider,
                 "חדשות": news
             })
-        except:
+        except Exception as e:
+            failures += 1
+            print(f"{ticker}: error ({e})")
             continue
 
-    # בניית ה-HTML
+    # אם יותר מ-10% מהמניות נכשלו - מקור הנתונים כנראה חסום. להכשיל את הריצה
+    # כדי שזה לא ייראה כמו "לא נמצאו מניות" (האתר לא יעודכן בתוצאה שגויה)
+    fail_ratio = failures / max(len(tickers), 1)
+    print(f"Data failures: {failures}/{len(tickers)} ({fail_ratio:.1%})")
+    if fail_ratio > 0.10:
+        print("ERROR: too many data failures - data source likely blocked; aborting")
+        sys.exit(1)
+
+    # בניית ה-HTML - מיון לפי ערך RVOL המספרי (לא לפי מחרוזת ה-HTML)
     if results:
-        df_res = pd.DataFrame(results).sort_values(by="RVOL", ascending=False)
+        df_res = (pd.DataFrame(results)
+                  .sort_values(by="_rvol", ascending=False)
+                  .drop(columns="_rvol"))
         table_html = df_res.to_html(escape=False, index=False)
     else:
         table_html = "<h3 style='text-align:center;'>לא נמצאו מניות שעומדות בכל הקריטריונים כרגע.</h3>"
