@@ -66,3 +66,14 @@ jobs:
           SCAN_TICKERS: ${{ steps.scan.outputs.tickers }}
           SITE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python send_email.py
+
+      # התראה במייל אם אחד השלבים נכשל (למשל חסימת נתונים)
+      - name: Send failure alert
+        if: failure()
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          FAILURE_ALERT: "1"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python send_email.py

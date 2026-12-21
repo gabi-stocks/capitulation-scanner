@@ -13,6 +13,26 @@ def main():
     mail_to = os.environ.get("MAIL_TO") or user
     recipients = [r.strip() for r in mail_to.split(",") if r.strip()]
 
+    # מצב כשל: הריצה נכשלה - שולחים התראה קצרה במקום תוצאות
+    if os.environ.get("FAILURE_ALERT") == "1":
+        run_url = os.environ.get("RUN_URL", "")
+        body = f"""
+        <div dir="rtl" style="font-family: Arial; font-size: 15px;">
+          <h2>⚠️ סורק ההתאוששות נכשל</h2>
+          <p>הריצה לא הסתיימה, כנראה בגלל חסימה של מקור הנתונים. האתר לא עודכן.</p>
+          <p><a href="{run_url}">לפרטי הריצה</a></p>
+        </div>
+        """
+        msg = MIMEText(body, "html", "utf-8")
+        msg["Subject"] = "⚠️ סורק התאוששות: הריצה נכשלה"
+        msg["From"] = user
+        msg["To"] = ", ".join(recipients)
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(user, password)
+            server.sendmail(user, recipients, msg.as_string())
+        print("Failure alert sent")
+        return
+
     count = os.environ.get("SCAN_COUNT", "0")
     tickers = os.environ.get("SCAN_TICKERS", "")
     site_url = os.environ.get("SITE_URL") or DEFAULT_URL
