@@ -42,7 +42,7 @@ jobs:
           git stash
           git pull --rebase origin main
           git stash pop || echo "No changes to pop"
-          git add index.html
+          git add index.html signals.csv 2>/dev/null || git add index.html
           git commit -m "Automated stock scan update" || echo "No changes to commit"
           git push origin main
 

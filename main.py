@@ -60,6 +60,67 @@ def detect_consolidation(df, lookback=25, gap_days=10, max_range_pct=0.12):
     return (range_pct <= max_range_pct), cons_high, cons_low
 
 
+RS_URL = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/reports/rs_ratings.json"
+GATE_URL = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/reports/market_gate.json"
+SIGNALS_FILE = "signals.csv"
+SIGNAL_FIELDS = ["date", "system", "ticker", "setup", "timing", "rs", "gate", "close",
+                 "earnings_in_window", "ma150_slope"]
+
+
+def load_shared_json(url):
+    """RS ratings / market state computed daily by onestockbreakup (rs_rating.py).
+    Display + logging only - they don't change which stocks pass."""
+    try:
+        r = requests.get(url, timeout=20)
+        r.raise_for_status()
+        return r.json()
+    except Exception as e:
+        print(f"WARNING: could not load {url} ({e})")
+        return {}
+
+
+def ma150_slope(df, lookback=20):
+    """Direction of MA150 over the last `lookback` days. Weinstein: buy only when
+    the 30-week (~150-day) average stops falling. Returns (label, change %)."""
+    ma = df['Close'].rolling(150).mean()
+    if len(ma.dropna()) <= lookback:
+        return "unknown", None
+    chg = (float(ma.iloc[-1]) / float(ma.iloc[-1 - lookback]) - 1) * 100
+    if chg > 1:
+        return "rising", chg
+    if chg < -1:
+        return "falling", chg
+    return "flat", chg
+
+
+GATE_HE = {"open": "פתוח", "caution": "זהירות", "closed": "סגור"}
+SLOPE_HE = {"rising": "עולה ✅", "flat": "מתיישר 🟡", "falling": "יורד 🔻", "unknown": "-"}
+
+
+def log_signals(results, gate_state):
+    """Appends today's matches to signals.csv; onestockbreakup/signal_tracker.py
+    measures them weekly against SPY."""
+    import csv
+    if not results:
+        return
+    existing = set()
+    new_file = not os.path.exists(SIGNALS_FILE)
+    if not new_file:
+        with open(SIGNALS_FILE, encoding="utf-8") as f:
+            existing = {(r["date"], r["ticker"]) for r in csv.DictReader(f)}
+    with open(SIGNALS_FILE, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=SIGNAL_FIELDS)
+        if new_file:
+            w.writeheader()
+        for r in results:
+            if (r["_date"], r["_ticker"]) in existing:
+                continue
+            w.writerow({"date": r["_date"], "system": "capitulation", "ticker": r["_ticker"],
+                        "setup": "recovery", "timing": "", "rs": r["_rs"] if r["_rs"] is not None else "",
+                        "gate": gate_state, "close": r["_close"], "earnings_in_window": "",
+                        "ma150_slope": r["_slope"]})
+
+
 def write_github_output(results):
     """כותב את מספר התוצאות ורשימת הטיקרים לשלבים הבאים בריצה (לצורך שליחת מייל)"""
     out_path = os.environ.get("GITHUB_OUTPUT")
@@ -108,6 +169,8 @@ def get_tickers():
 def run_scanner():
     print("Starting Capitulation Recovery Scan...")
     tickers = get_tickers()
+    rs_ratings = load_shared_json(RS_URL).get("ratings", {})
+    gate = load_shared_json(GATE_URL)
     results = []
     failures = 0          # מניות שמשיכת הנתונים שלהן נכשלה (חסימה/שגיאה) - לא "סתם לא עמדו בתנאים"
     print(f"Scanning {len(tickers)} stocks...")
@@ -160,19 +223,27 @@ def run_scanner():
             avg_vol = df['Volume'].rolling(window=20).mean().iloc[-1]
             rvol = float(df['Volume'].iloc[-1] / avg_vol) if avg_vol > 0 else 0
 
+            slope, slope_chg = ma150_slope(df)
+            rs = rs_ratings.get(ticker)
+            rs_str = "-" if rs is None else (f"<b style='color:#27ae60;'>{rs}</b>" if rs >= 70 else f"{rs}")
+
             news, insider = get_detailed_info(ticker)
             rvol_str = f"{rvol:.2f}"
             if rvol > 1.5:
                 rvol_str = f"<b style='color:#27ae60;'>{rvol:.2f} 🔥</b>"
 
             results.append({
-                "_rvol": rvol,    # ערך מספרי למיון בלבד - יוסר לפני ההצגה
+                "_rvol": rvol,    # ערכים פנימיים (מתחילים ב-_) - יוסרו לפני ההצגה
+                "_ticker": ticker, "_date": str(df.index[-1].date()), "_close": round(price, 2),
+                "_rs": rs, "_slope": slope,
                 "טיקר": f"<b>{ticker}</b>",
                 "מחיר": f"{price:.2f}$",
                 "צניחה (6 חודשים)": f"{perf_6m:.1f}%",
                 "עלייה מהתחתית": f"{recovery_from_low:.1f}%",
                 "מרחק מ-MA150": f"{dist_from_below*100:.1f}%",
                 "RVOL": rvol_str,
+                "RS": rs_str,
+                "MA150 (20 יום)": SLOPE_HE[slope] + ("" if slope_chg is None else f" {slope_chg:+.1f}%"),
                 "אינסיידרים": insider,
                 "חדשות": news
             })
@@ -191,9 +262,8 @@ def run_scanner():
 
     # בניית ה-HTML - מיון לפי ערך RVOL המספרי (לא לפי מחרוזת ה-HTML)
     if results:
-        df_res = (pd.DataFrame(results)
-                  .sort_values(by="_rvol", ascending=False)
-                  .drop(columns="_rvol"))
+        df_res = pd.DataFrame(results).sort_values(by="_rvol", ascending=False)
+        df_res = df_res.drop(columns=[c for c in df_res.columns if c.startswith("_")])
         table_html = df_res.to_html(escape=False, index=False)
     else:
         table_html = "<h3 style='text-align:center;'>לא נמצאו מניות שעומדות בכל הקריטריונים כרגע.</h3>"
@@ -218,6 +288,8 @@ def run_scanner():
             <h1>💎 סורק התאוששות אחרי צניחה (Capitulation Recovery)</h1>
             <p style="text-align:center; color:#666;">
             מניות שצנחו מעל 35% ב-6 חודשים, עברו שלב דשדוש, פרצו ממנו, ומתקרבות כעת ל-MA150<br>
+            RS = עוצמה מול S&P 500 ונאסד"ק 100 (70 ומעלה = מובילה). MA150 מתיישר או עולה = סימן טוב יותר מ-MA150 יורד.<br>
+            מצב השוק: {GATE_HE.get(gate.get("state"), "לא ידוע")}<br>
             נסרקו {len(tickers)} מניות · סריקה אחרונה: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} UTC</p>
             {table_html}
         </div>
@@ -227,6 +299,7 @@ def run_scanner():
     with open("index.html", "w", encoding="utf-8") as f:
         f.write(full_html)
 
+    log_signals(results, gate.get("state", ""))
     write_github_output(results)
     print(f"Found {len(results)} matching stocks")
 
