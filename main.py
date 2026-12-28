@@ -143,6 +143,23 @@ def fetch_wiki_tickers(url, column, headers):
     raise ValueError(f"column '{column}' not found at {url}")
 
 
+REMOVED_URL = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/removed.txt"
+
+
+def drop_removed(tickers):
+    """Drop stocks the user deleted on the stock dashboard. If the list can't be read, keep all."""
+    try:
+        resp = requests.get(REMOVED_URL, timeout=20)
+        resp.raise_for_status()
+    except Exception as e:
+        print(f"WARNING: deleted-stocks list not read ({e}) - scanning without it")
+        return tickers
+    gone = {l.split("#")[0].strip().upper().replace(".", "-") for l in resp.text.splitlines()} - {""}
+    kept = [t for t in tickers if str(t).upper().replace(".", "-") not in gone]
+    print(f"Deleted on the dashboard: {len(tickers) - len(kept)} stocks skipped")
+    return kept
+
+
 def get_tickers():
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'}
     tickers = []
@@ -163,7 +180,7 @@ def get_tickers():
     if len(tickers) < 400:
         print(f"ERROR: only {len(tickers)} tickers fetched - aborting so the failure is visible")
         sys.exit(1)
-    return tickers
+    return drop_removed(tickers)
 
 
 def run_scanner():
