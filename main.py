@@ -143,18 +143,25 @@ def fetch_wiki_tickers(url, column, headers):
     raise ValueError(f"column '{column}' not found at {url}")
 
 
-REMOVED_URL = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/removed.txt"
+# The dashboard itself first (always current), then the copy kept on GitHub.
+REMOVED_LIVE = "https://stock-dashboard-709ed.web.app/api/removed"
+REMOVED_COPY = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/removed.txt"
 
 
 def drop_removed(tickers):
     """Drop stocks the user deleted on the stock dashboard. If the list can't be read, keep all."""
-    try:
-        resp = requests.get(REMOVED_URL, timeout=20)
-        resp.raise_for_status()
-    except Exception as e:
-        print(f"WARNING: deleted-stocks list not read ({e}) - scanning without it")
+    symbols = None
+    for url in (REMOVED_LIVE, REMOVED_COPY):
+        try:
+            resp = requests.get(url, timeout=60)
+            resp.raise_for_status()
+            symbols = resp.json()["tickers"] if url == REMOVED_LIVE else resp.text.splitlines()
+            break
+        except Exception as e:
+            print(f"WARNING: deleted-stocks list not read from {url} ({type(e).__name__})")
+    if symbols is None:
         return tickers
-    gone = {l.split("#")[0].strip().upper().replace(".", "-") for l in resp.text.splitlines()} - {""}
+    gone = {s.split("#")[0].strip().upper().replace(".", "-") for s in symbols} - {""}
     kept = [t for t in tickers if str(t).upper().replace(".", "-") not in gone]
     print(f"Deleted on the dashboard: {len(tickers) - len(kept)} stocks skipped")
     return kept
