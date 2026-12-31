@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 60
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
           git stash
           git pull --rebase origin main
           git stash pop || echo "No changes to pop"
-          git add index.html signals.csv 2>/dev/null || git add index.html
+          for f in index.html signals.csv universe.json; do [ -f "$f" ] && git add "$f"; done
           git commit -m "Automated stock scan update" || echo "No changes to commit"
           git push origin main
 
@@ -51,20 +51,35 @@ jobs:
         with:
           path: '.'
 
-      - name: Deploy to GitHub Pages
-        id: deployment
+      # A just-uploaded artifact is sometimes not visible yet (failed 31.12.2026): wait and retry.
+      - name: Wait before deploy
+        run: sleep 15
+
+      - name: Deploy to GitHub Pages (attempt 1)
+        id: deploy1
+        continue-on-error: true
         uses: actions/deploy-pages@v4
 
-      # שליחת מייל רק אם נמצאו מניות (אחרי שהאתר כבר עודכן)
+      - name: Wait before retry
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 90
+
+      - name: Deploy to GitHub Pages (attempt 2)
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      # שליחת מייל רק אם נמצאו מניות (נשלח גם אם עדכון האתר נכשל)
       - name: Send email if results found
-        if: steps.scan.outputs.count != '' && steps.scan.outputs.count != '0'
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' && steps.scan.outputs.count != '' && steps.scan.outputs.count != '0' }}
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           SCAN_COUNT: ${{ steps.scan.outputs.count }}
           SCAN_TICKERS: ${{ steps.scan.outputs.tickers }}
-          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+          SITE_URL: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url }}
+          SITE_UPDATED: ${{ (steps.deploy1.outcome == 'success' || steps.deploy2.outcome == 'success') && '1' || '0' }}
         run: python send_email.py
 
       # התראה במייל אם אחד השלבים נכשל (למשל חסימת נתונים)
@@ -75,5 +90,6 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           FAILURE_ALERT: "1"
+          SCAN_OK: ${{ steps.scan.outcome == 'success' && '1' || '0' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python send_email.py

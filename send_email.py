@@ -16,15 +16,21 @@ def main():
     # מצב כשל: הריצה נכשלה - שולחים התראה קצרה במקום תוצאות
     if os.environ.get("FAILURE_ALERT") == "1":
         run_url = os.environ.get("RUN_URL", "")
+        if os.environ.get("SCAN_OK") == "1":
+            title = "סורק התאוששות: הסריקה תקינה, עדכון האתר נכשל"
+            text = "הסריקה הסתיימה, אבל שלב מאוחר יותר נכשל. ייתכן שהאתר עדיין מציג תוצאות קודמות."
+        else:
+            title = "סורק התאוששות: הריצה נכשלה"
+            text = "הסריקה לא הסתיימה, כנראה בגלל חסימה של מקור הנתונים. האתר לא עודכן."
         body = f"""
         <div dir="rtl" style="font-family: Arial; font-size: 15px;">
-          <h2>⚠️ סורק ההתאוששות נכשל</h2>
-          <p>הריצה לא הסתיימה, כנראה בגלל חסימה של מקור הנתונים. האתר לא עודכן.</p>
+          <h2>⚠️ {title}</h2>
+          <p>{text}</p>
           <p><a href="{run_url}">לפרטי הריצה</a></p>
         </div>
         """
         msg = MIMEText(body, "html", "utf-8")
-        msg["Subject"] = "⚠️ סורק התאוששות: הריצה נכשלה"
+        msg["Subject"] = f"⚠️ {title}"
         msg["From"] = user
         msg["To"] = ", ".join(recipients)
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
@@ -37,10 +43,15 @@ def main():
     tickers = os.environ.get("SCAN_TICKERS", "")
     site_url = os.environ.get("SITE_URL") or DEFAULT_URL
 
+    stale = ""
+    if os.environ.get("SITE_UPDATED") != "1":
+        stale = "<p>⚠️ עדכון האתר נכשל, ולכן הטבלה באתר עשויה להיות ישנה. הרשימה כאן עדכנית.</p>"
+
     body = f"""
     <div dir="rtl" style="font-family: Arial; font-size: 15px;">
       <h2>💎 סורק התאוששות אחרי צניחה – נמצאו {count} מניות</h2>
       <p><b>מניות:</b> {tickers}</p>
+      {stale}
       <p><a href="{site_url}">לצפייה בטבלה המלאה באתר</a></p>
     </div>
     """

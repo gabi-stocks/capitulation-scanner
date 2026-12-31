@@ -4,7 +4,8 @@ import datetime
 import requests
 import os
 import sys
-from io import StringIO
+
+from universe import get_universe
 
 # ============================================================
 # סורק מניות בדפוס "התאוששות אחרי צניחה" (Capitulation Recovery)
@@ -132,17 +133,6 @@ def write_github_output(results):
         f.write(f"tickers={', '.join(tickers_found)}\n")
 
 
-def fetch_wiki_tickers(url, column, headers):
-    """מושך טבלת מניות מוויקיפדיה ומחפש את הטבלה לפי שם העמודה (ולא לפי מיקום קבוע)"""
-    resp = requests.get(url, headers=headers, timeout=30)
-    resp.raise_for_status()
-    # pandas 3 דורש לעטוף את ה-HTML ב-StringIO
-    for table in pd.read_html(StringIO(resp.text)):
-        if column in table.columns:
-            return table[column].dropna().astype(str).tolist()
-    raise ValueError(f"column '{column}' not found at {url}")
-
-
 # The dashboard itself first (always current), then the copy kept on GitHub.
 REMOVED_LIVE = "https://stock-dashboard-709ed.web.app/api/removed"
 REMOVED_COPY = "https://raw.githubusercontent.com/gabi-stocks/onestockbreakup/main/removed.txt"
@@ -168,31 +158,13 @@ def drop_removed(tickers):
 
 
 def get_tickers():
-    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'}
-    tickers = []
-    sources = [
-        ('https://en.wikipedia.org/wiki/List_of_S%26P_500_companies', 'Symbol', 'S&P 500'),
-        ('https://en.wikipedia.org/wiki/Nasdaq-100', 'Ticker', 'Nasdaq-100'),
-    ]
-    for url, column, name in sources:
-        try:
-            lst = fetch_wiki_tickers(url, column, headers)
-            print(f"{name}: {len(lst)} tickers")
-            tickers.extend(lst)
-        except Exception as e:
-            print(f"ERROR fetching {name}: {e}")
-
-    tickers = sorted(set(t.replace('.', '-') for t in tickers))
-    # אם רשימת המניות לא נמשכה כראוי - להכשיל את הריצה במקום לסרוק רשימה חלקית בשקט
-    if len(tickers) < 400:
-        print(f"ERROR: only {len(tickers)} tickers fetched - aborting so the failure is visible")
-        sys.exit(1)
-    return drop_removed(tickers)
+    tickers, notes = get_universe()
+    return drop_removed(tickers), notes
 
 
 def run_scanner():
     print("Starting Capitulation Recovery Scan...")
-    tickers = get_tickers()
+    tickers, list_notes = get_tickers()
     rs_ratings = load_shared_json(RS_URL).get("ratings", {})
     gate = load_shared_json(GATE_URL)
     results = []
@@ -292,6 +264,8 @@ def run_scanner():
     else:
         table_html = "<h3 style='text-align:center;'>לא נמצאו מניות שעומדות בכל הקריטריונים כרגע.</h3>"
 
+    list_note = "".join(f"<br>רשימת {n} לא נמשכה היום; נסרקה רשימה שמורה מ-{d}" for n, d in list_notes)
+
     full_html = f"""
     <html>
     <head>
@@ -314,7 +288,7 @@ def run_scanner():
             מניות שצנחו מעל 35% ב-6 חודשים, עברו שלב דשדוש, פרצו ממנו, ומתקרבות כעת ל-MA150<br>
             RS = עוצמה מול S&P 500 ונאסד"ק 100 (70 ומעלה = מובילה). MA150 מתיישר או עולה = סימן טוב יותר מ-MA150 יורד.<br>
             מצב השוק: {GATE_HE.get(gate.get("state"), "לא ידוע")}<br>
-            נסרקו {len(tickers)} מניות · סריקה אחרונה: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} UTC</p>
+            נסרקו {len(tickers)} מניות · סריקה אחרונה: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} UTC{list_note}</p>
             {table_html}
         </div>
     </body>
