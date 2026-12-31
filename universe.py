@@ -8,7 +8,6 @@ import datetime
 import json
 import os
 import re
-import sys
 from io import StringIO
 
 import pandas as pd
@@ -17,10 +16,12 @@ import requests
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "universe.json")
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                          "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
-# key, name, url, min and max plausible number of stocks
+# key, name, pages to try in order, min and max plausible number of stocks
+# (Wikipedia moved the Nasdaq-100 table to its own page in December 2026)
 SOURCES = [
-    ("sp500", "S&P 500", "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", 480, 520),
-    ("nasdaq100", "Nasdaq-100", "https://en.wikipedia.org/wiki/Nasdaq-100", 95, 110),
+    ("sp500", "S&P 500", ["https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"], 480, 520),
+    ("nasdaq100", "Nasdaq-100", ["https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies",
+                                 "https://en.wikipedia.org/wiki/Nasdaq-100"], 95, 110),
 ]
 SYMBOL = re.compile(r"[A-Z]{1,5}([.-][A-Z])?")
 
@@ -41,6 +42,18 @@ def extract(html, lo, hi):
     raise ValueError(f"no table with {lo}-{hi} tickers (candidates: {seen or 'none'})")
 
 
+def fetch(urls, lo, hi):
+    errors = []
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=30)
+            resp.raise_for_status()
+            return extract(resp.text, lo, hi)
+        except Exception as e:
+            errors.append(f"{url}: {type(e).__name__}: {e}")
+    raise ValueError("; ".join(errors))
+
+
 def get_universe():
     try:
         with open(CACHE, encoding="utf-8") as f:
@@ -48,22 +61,19 @@ def get_universe():
     except (OSError, ValueError):
         cache = {}
     tickers, notes, changed = set(), [], False
-    for key, name, url, lo, hi in SOURCES:
+    for key, name, urls, lo, hi in SOURCES:
         saved = cache.get(key, {})
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=30)
-            resp.raise_for_status()
-            found = extract(resp.text, lo, hi)
+            found = fetch(urls, lo, hi)
             print(f"{name}: {len(found)} tickers from Wikipedia")
             if found != saved.get("tickers"):
                 cache[key] = {"updated": str(datetime.date.today()), "tickers": found}
                 changed = True
         except Exception as e:
-            print(f"WARNING: {name} not read from Wikipedia ({type(e).__name__}: {e})")
+            print(f"WARNING: {name} not read from Wikipedia ({e})")
             found = saved.get("tickers", [])
             if len(found) < lo:
-                print(f"ERROR: no saved {name} list either - aborting so the failure is visible")
-                sys.exit(1)
+                raise RuntimeError(f"no saved {name} list either - aborting so the failure is visible")
             print(f"{name}: {len(found)} tickers from the copy saved on {saved['updated']}")
             notes.append((name, saved["updated"]))
         tickers.update(found)
